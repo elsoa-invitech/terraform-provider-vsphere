@@ -14,7 +14,6 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
-	"github.com/mitchellh/copystructure"
 	"github.com/vmware/govmomi"
 	"github.com/vmware/govmomi/object"
 	"github.com/vmware/govmomi/vim25/types"
@@ -121,6 +120,12 @@ func NetworkInterfaceSubresourceSchema() map[string]*schema.Schema {
 			Optional:    true,
 			ForceNew:    true,
 			Description: "Mapping of network interface to OVF network.",
+		},
+		"external_port_id": {
+			Type:        schema.TypeString,
+			Optional:    true,
+			Computed:    true,
+			Description: "The external port id to be bound to the VM port.",
 		},
 	}
 	structure.MergeSchema(s, subresourceSchema())
@@ -570,11 +575,7 @@ func NetworkInterfacePostCloneOperation(d *schema.ResourceData, c *govmomi.Clien
 			continue
 		}
 		sm := srcSet[i].(map[string]interface{})
-		nc, err := copystructure.Copy(sm)
-		if err != nil {
-			return nil, nil, fmt.Errorf("error copying source network interface state data at index %d: %s", i, err)
-		}
-		nm := nc.(map[string]interface{})
+		nm := structure.CopyMap(sm)
 		for k, v := range cm {
 			// Skip key and device_address here
 			switch k {
@@ -714,6 +715,7 @@ func ReadNetworkInterfaces(l object.VirtualDeviceList) ([]map[string]interface{}
 
 		m["adapter_type"] = virtualEthernetCardString(device.(types.BaseVirtualEthernetCard))
 		m["mac_address"] = ethernetCard.MacAddress
+		m["external_port_id"] = ethernetCard.ExternalId
 		m["network_id"] = networkID
 
 		out = append(out, m)
@@ -832,6 +834,11 @@ func (r *NetworkInterfaceSubresource) Create(l object.VirtualDeviceList) ([]type
 		card.MacAddress = r.Get("mac_address").(string)
 	}
 
+	externalID := r.Get("external_port_id").(string)
+	if externalID != "" {
+		card.ExternalId = externalID
+	}
+
 	if r.Get("adapter_type") != networkInterfaceSubresourceTypeSriov {
 		bandwidthLimit := structure.Int64Ptr(-1)
 		bandwidthReservation := structure.Int64Ptr(0)
@@ -940,6 +947,7 @@ func (r *NetworkInterfaceSubresource) Read(l object.VirtualDeviceList) error {
 	r.Set("network_id", netID)
 	r.Set("use_static_mac", card.AddressType == string(types.VirtualEthernetCardMacTypeManual))
 	r.Set("mac_address", card.MacAddress)
+	r.Set("external_port_id", card.ExternalId)
 
 	if r.Get("adapter_type") != networkInterfaceSubresourceTypeSriov {
 		if card.ResourceAllocation != nil {
@@ -1053,6 +1061,14 @@ func (r *NetworkInterfaceSubresource) Update(l object.VirtualDeviceList) ([]type
 		}
 		card.Backing = backing
 	}
+
+	oldExternalID, newExternalID := r.GetChange("external_port_id")
+	if oldExternalID.(string) != "" && newExternalID.(string) == "" {
+		// Once a VM has been attached to a pre-allocated port, it cannot be reattached to an ephemeral port,
+		// so only allow replacement with another pre-allocated port.
+		return nil, fmt.Errorf("cannot reset external_port_id to use an ephemeral port")
+	}
+	card.ExternalId = newExternalID.(string)
 
 	if r.Get("use_static_mac").(bool) {
 		card.AddressType = string(types.VirtualEthernetCardMacTypeManual)

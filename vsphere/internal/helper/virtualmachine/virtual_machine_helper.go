@@ -856,6 +856,8 @@ func Relocate(vm *object.VirtualMachine, spec types.VirtualMachineRelocateSpec, 
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return errors.New("timeout waiting for migration to complete")
 		}
+		// Other type of error, just return it
+		return err
 	}
 	return nil
 }
@@ -873,6 +875,28 @@ func Destroy(vm *object.VirtualMachine) error {
 	tctx, tcancel := context.WithTimeout(context.Background(), provider.DefaultAPITimeout)
 	defer tcancel()
 	return task.WaitEx(tctx)
+}
+
+// ApplyEvc wraps the call to ApplyEvcModeVM_Task and waits for the task to complete.
+func ApplyEvc(
+	vm *object.VirtualMachine,
+	mask []types.HostFeatureMask,
+) error {
+	ctx, cancel := context.WithTimeout(context.Background(), provider.DefaultAPITimeout)
+	defer cancel()
+
+	req := types.ApplyEvcModeVM_Task{
+		This: vm.Reference(),
+		Mask: mask,
+	}
+
+	res, err := methods.ApplyEvcModeVM_Task(ctx, vm.Client(), &req)
+	if err != nil {
+		return err
+	}
+
+	t := object.NewTask(vm.Client(), res.Returnval)
+	return t.WaitEx(ctx)
 }
 
 // MOIDForUUIDResult is a struct that holds a virtual machine UUID -> MOID

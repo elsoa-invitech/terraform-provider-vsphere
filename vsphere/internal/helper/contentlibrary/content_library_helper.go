@@ -224,6 +224,7 @@ func CreateLibraryItem(c *rest.Client, l *library.Library, name string, desc str
 	if strings.HasPrefix(file, "http") {
 		isLocal = false
 	}
+	// TODO - rely on the type attribute instead of the file extension
 	if strings.HasSuffix(file, ".ova") {
 		isOva = true
 	}
@@ -231,9 +232,12 @@ func CreateLibraryItem(c *rest.Client, l *library.Library, name string, desc str
 		isIso = true
 	}
 
-	ovfDescriptor, err := ovfdeploy.GetOvfDescriptor(file, isOva, isLocal, true)
-	if err != nil {
-		return nil, provider.Error(name, "CreateLibraryItem", err)
+	var ovfDescriptor string
+	if !isIso {
+		ovfDescriptor, err = ovfdeploy.GetOvfDescriptor(file, isOva, isLocal, true)
+		if err != nil {
+			return nil, provider.Error(name, "CreateLibraryItem", err)
+		}
 	}
 
 	switch {
@@ -402,7 +406,13 @@ func (uploadSession libraryUploadSession) uploadOvaDisksFromURL(ovfFilePath stri
 	if err != nil {
 		return fmt.Errorf("error performing GET request to %s: %w", ovfFilePath, err)
 	}
-	defer resp.Body.Close()
+	if resp != nil && resp.Body != nil {
+		defer func() {
+			if err := resp.Body.Close(); err != nil {
+				log.Printf("[WARN] failed to close HTTP response body: %v", err)
+			}
+		}()
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("got status %d (%s) while getting file from %s", resp.StatusCode, http.StatusText(resp.StatusCode), ovfFilePath)

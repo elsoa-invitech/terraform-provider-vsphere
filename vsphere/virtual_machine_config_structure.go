@@ -12,7 +12,6 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
-	"github.com/mitchellh/copystructure"
 	"github.com/vmware/govmomi"
 	"github.com/vmware/govmomi/vim25/types"
 	"github.com/vmware/terraform-provider-vsphere/vsphere/internal/helper/spbm"
@@ -235,6 +234,13 @@ func schemaVirtualMachineConfigSpec() map[string]*schema.Schema {
 			ValidateFunc: validation.StringInSlice(virtualMachineLatencySensitivityAllowedValues, false),
 		},
 
+		// EVC mode
+		"evc_mode": {
+			Type:        schema.TypeString,
+			Optional:    true,
+			Description: "Enhanced vMotion Compatibility mode.",
+		},
+
 		// VirtualMachineConfigSpec
 		"name": {
 			Type:         schema.TypeString,
@@ -253,6 +259,12 @@ func schemaVirtualMachineConfigSpec() map[string]*schema.Schema {
 			Optional:    true,
 			Default:     1,
 			Description: "The number of cores to distribute amongst the CPUs in this virtual machine. If specified, the value supplied to num_cpus must be evenly divisible by this value.",
+		},
+		"num_cores_per_numa_node": {
+			Type:         schema.TypeInt,
+			Optional:     true,
+			RequiredWith: []string{"hardware_version"},
+			Description:  "The number of cores to distribute amongst the CPUs NUMA nodes. If specified, the value supplied to num_cpus must be evenly divisible by this value.",
 		},
 		"cpu_hot_add_enabled": {
 			Type:        schema.TypeBool,
@@ -285,7 +297,8 @@ func schemaVirtualMachineConfigSpec() map[string]*schema.Schema {
 			Optional: true,
 			Description: "If set true, memory resource reservation for this virtual machine will always be equal to the virtual machine's memory size;" +
 				"increases in memory size will be rejected when a corresponding reservation increase is not possible." +
-				" This feature may only be enabled if it is currently possible to reserve all of the virtual machine's memory.",
+				" This feature may only be enabled if it is currently possible to reserve all of the virtual machine's memory." +
+				" Applied only when `memory` and `memory_reservation` have the same value.",
 		},
 		"memory_hot_add_enabled": {
 			Type:        schema.TypeBool,
@@ -510,6 +523,27 @@ func expandToolsConfigInfo(d *schema.ResourceData, client *govmomi.Client) *type
 		obj.SyncTimeWithHost = structure.GetBool(d, "sync_time_with_host_periodically")
 	}
 	return obj
+}
+
+func flattenCPUTopologyOptions(d *schema.ResourceData, obj *types.VirtualMachineConfigInfo) error {
+	if obj.Hardware.AutoCoresPerSocket != nil && *obj.Hardware.AutoCoresPerSocket {
+		_ = d.Set("num_cores_per_socket", 0)
+	} else if obj.Hardware.NumCoresPerSocket != nil {
+		_ = d.Set("num_cores_per_socket", obj.Hardware.NumCoresPerSocket)
+	} else {
+		return fmt.Errorf("[DEBUG] could not determine value for 'num_cores_per_socket'")
+	}
+	if obj.NumaInfo != nil {
+		if obj.NumaInfo.AutoCoresPerNumaNode != nil && *obj.NumaInfo.AutoCoresPerNumaNode {
+			_ = d.Set("num_cores_per_numa_node", 0)
+		} else if obj.NumaInfo.CoresPerNumaNode != nil {
+			_ = d.Set("num_cores_per_numa_node", *obj.NumaInfo.CoresPerNumaNode)
+		} else {
+			return fmt.Errorf("[DEBUG] could not determine value for 'num_cores_per_numa_node'")
+		}
+	}
+
+	return nil
 }
 
 // flattenToolsConfigInfo reads various fields from a
@@ -764,11 +798,7 @@ func expandVAppConfig(d *schema.ResourceData, client *govmomi.Client) (*types.Vm
 	if len(newVApps) > 0 && newVApps[0] != nil {
 		newVApp := newVApps[0].(map[string]interface{})
 		if props, ok := newVApp["properties"].(map[string]interface{}); ok {
-			propsCopy, err := copystructure.Copy(props)
-			if err != nil {
-				return nil, fmt.Errorf("while extracting vapp properties into a new map: %s", err)
-			}
-			newMap = propsCopy.(map[string]interface{})
+			newMap = structure.CopyMap(props)
 		}
 	}
 
@@ -979,7 +1009,8 @@ func expandVirtualMachineConfigSpec(d *schema.ResourceData, client *govmomi.Clie
 		Tools:                        expandToolsConfigInfo(d, client),
 		Flags:                        expandVirtualMachineFlagInfo(d, client),
 		NumCPUs:                      expandCPUCountConfig(d),
-		NumCoresPerSocket:            int32(getWithRestart(d, "num_cores_per_socket").(int)),
+		NumCoresPerSocket:            getCoresPerSocket(d),
+		VirtualNuma:                  getVirtualNuma(d),
 		MemoryMB:                     expandMemorySizeConfig(d),
 		MemoryHotAddEnabled:          getBoolWithRestart(d, "memory_hot_add_enabled"),
 		CpuHotAddEnabled:             getBoolWithRestart(d, "cpu_hot_add_enabled"),
@@ -1012,7 +1043,9 @@ func flattenVirtualMachineConfigInfo(d *schema.ResourceData, obj *types.VirtualM
 	_ = d.Set("alternate_guest_name", obj.AlternateGuestName)
 	_ = d.Set("annotation", obj.Annotation)
 	_ = d.Set("num_cpus", obj.Hardware.NumCPU)
-	_ = d.Set("num_cores_per_socket", obj.Hardware.NumCoresPerSocket)
+	if err := flattenCPUTopologyOptions(d, obj); err != nil {
+		return err
+	}
 	_ = d.Set("memory", obj.Hardware.MemoryMB)
 	_ = d.Set("memory_hot_add_enabled", obj.MemoryHotAddEnabled)
 
@@ -1121,4 +1154,22 @@ func getMemoryReservationLockedToMax(d *schema.ResourceData) *bool {
 	}
 
 	return nil
+}
+
+func getCoresPerSocket(d *schema.ResourceData) *int32 {
+	return structure.Int32Ptr(int32(getWithRestart(d, "num_cores_per_socket").(int)))
+}
+
+func getVirtualNuma(d *schema.ResourceData) *types.VirtualMachineVirtualNuma {
+	hwVersion := d.Get("hardware_version").(int)
+	// NUMA configuration is supported for HW version 20 and above
+	if hwVersion < 20 || !d.HasChange("num_cores_per_numa_node") {
+		return nil
+	}
+
+	numNodes := int32(getWithRestart(d, "num_cores_per_numa_node").(int))
+
+	return &types.VirtualMachineVirtualNuma{
+		CoresPerNumaNode: &numNodes,
+	}
 }

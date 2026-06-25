@@ -728,7 +728,9 @@ The following options control CPU and memory settings on a virtual machine:
 
 [kb-2008405]: https://knowledge.broadcom.com/external/article?articleNumber=343190
 
-* `num_cores_per_socket` - (Optional) The number of cores per socket in the virtual machine. The number of vCPUs on the virtual machine will be `num_cpus` divided by `num_cores_per_socket`. If specified, the value supplied to `num_cpus` must be evenly divisible by this value. Default: `1`.
+* `num_cores_per_socket` - (Optional) The number of cores per socket in the virtual machine. The number of vCPUs on the virtual machine will be `num_cpus` divided by `num_cores_per_socket`. If specified, the value supplied to `num_cpus` must be evenly divisible by this value. If `0` is specified a value will be determined automatically at power on. Default: `1`.
+
+* `num_cores_per_numa_node` - (Optional) The number of cores per NUMA node in the virtual machine. If `0` is specified a value will be determined automatically at power on.
 
 * `num_cpus` - (Optional) The total number of virtual processor cores to assign to the virtual machine. Default: `1`.
 
@@ -786,6 +788,10 @@ The options are:
 
 * `memory_reservation` - (Optional) The amount of memory (in MB) that the virtual machine is guaranteed. The default is no reservation.
 
+* `memory_reservation_locked_to_max` - (Optional) If set true, memory resource reservation for this virtual machine will always be equal to the virtual machine's memory size.
+
+~> **NOTE:** `memory_reservation_locked_to_max` is applied only when `memory` and `memory_reservation` have the same value.
+
 * `memory_share_level` - (Optional) The allocation level for the virtual machine memory resources. One of `high`, `low`, `normal`, or `custom`. Default: `custom`.
 
 * `memory_share_count` - (Optional) The number of memory shares allocated to the virtual machine when the `memory_share_level` is `custom`.
@@ -813,6 +819,8 @@ The options are:
 * `ignored_guest_ips` - (Optional) List of IP addresses and CIDR networks to ignore while waiting for an available IP address using either of the waiters. Any IP addresses in this list will be ignored so that the waiter will continue to wait for a valid IP address. Default: `[]`.
 
 * `latency_sensitivity` - (Optional) Controls the scheduling delay of the virtual machine. Use a higher sensitivity for applications that require lower latency, such as VOIP, media player applications, or applications that require frequent access to mouse or keyboard devices. One of `low`, `normal`, `medium`, or `high`.
+
+* `evc_mode` - (Optional) Enhanced vMotion Compatibility mode. Removing the value for this attribute disables EVC.
 
 ~> **NOTE:** On higher sensitivities, you may need to adjust the [`memory_reservation`](#memory_reservation) to the full amount of memory provisioned for the virtual machine.
 
@@ -855,11 +863,11 @@ resource "vsphere_virtual_machine" "vm" {
   # ... other configuration ...
   disk {
     label = "Hard Disk 1"
-    size  = "10"
+    size  = 10
   }
   disk {
     label       = "Hard Disk 2"
-    size        = "100"
+    size        = 100
     unit_number = 1
   }
   # ... other configuration ...
@@ -879,7 +887,7 @@ an error if you try to label a disk with this prefix.
 
 ~> **NOTE:** Use the [`api_timeout`](/docs/providers/vsphere/index.html#argument-reference) option to increase the default timeout when creating virtual machines with large disk sizes and avoid "context deadline exceeded" errors.
 
-* `unit_number` - (Optional) The disk number on the storage bus. The maximum value for this setting is the value of the controller count times the controller capacity (15 for SCSI, 30 for SATA, and 2 for IDE). Duplicate unit numbers are not allowed. Default `0`, for which one disk must be set to.
+* `unit_number` - (Optional) The disk number on the storage bus. The maximum value for this setting is the value of the controller count times the controller capacity (15 for SCSI, 30 for SATA, 2 for IDE, and 64 fo NVMe). Duplicate unit numbers are not allowed. Default `0`, for which one disk must be set to.
 
 * `datastore_id` - (Optional) The [managed object reference ID][docs-about-morefs] for the datastore on which the virtual disk is placed. The default is to use the datastore of the virtual machine. See the section on [virtual machine migration](#virtual-machine-migration) for information on modifying this value.
 
@@ -1001,6 +1009,51 @@ In the example above, the first interface is assigned to the `routable` network 
 
 On some Linux distributions, the first interface may be presented as `eth0` and the second may be presented as `eth1`.
 
+#### Using external network management plane
+
+A virtual machine's network interface can be bound to an external network management plane using `external_port_id` attribute. While using an external network management plane, such as NSX-T, the network management plane will allocate a port id for the VM, which will be placed automatically within the `external_port_id` attribute.
+When using a pre-allocated port on the network management plane, the external port attachment id should be assigned to the `external_port_id` to bind the network interface with the external port.
+
+**Example**:
+
+```hcl
+# Create a port on NSX-T using NSX-T provider resource. Set the port attachment to be referenced later by vSphere VM
+resource "nsxt_policy_segment_port" "port" {
+  display_name = "port"
+  segment_path = nsxt_policy_segment.segment.path
+  attachment {
+    id = "port-attachment"
+  }
+}
+
+# Locate the NSX-T segment's ID in vSphere 
+data "vsphere_network" "nsx_segment" {
+  datacenter_id = data.vsphere_datacenter.datacenter.id
+  name          = nsxt_policy_segment.segment.display_name
+}
+
+resource "vsphere_virtual_machine" "vm" {
+  name = "vm"
+
+  datacenter_id              = data.vsphere_datacenter.datacenter.id
+  resource_pool_id           = data.vsphere_compute_cluster.cluster.resource_pool_id
+  datastore_id               = data.vsphere_datastore.datastore.id
+  wait_for_guest_net_timeout = 0
+
+  ovf_deploy {
+    remote_ovf_url = "https://example.com/foo.ova"
+  }
+
+  network_interface {
+    # Reference the NSX-T segment ID in vSphere 
+    network_id = data.vsphere_network.nsx_segment.id
+
+    # Reference the user-configured attachment id, which will identify the NSX-T created port
+    external_port_id = nsxt_policy_segment_port.port.attachment[0].id
+  }
+}
+```
+
 The options are:
 
 * `network_id` - (Required) The [managed object reference ID][docs-about-morefs] of the network on which to connect the virtual machine network interface.
@@ -1020,6 +1073,54 @@ The options are:
 * `bandwidth_share_count` - (Optional) The share count for the network interface when the share level is `custom`. Ignored if `adapter_type` is set to `sriov`.
 
 * `ovf_mapping` - (Optional) Specifies which NIC in an OVF/OVA the `network_interface` should be associated. Only applies at creation when deploying from an OVF/OVA.
+
+* `external_port_id` - (Optional) The external port id to be bound to the VM port. This attribute will contain the port ID which was set by external network management plane. A user can choose to force a specific predefined port id which has been configured on the external network management plane. 
+
+### Video Card Options
+
+The virtual video card is managed by adding a `video_card` block.
+A virtual machine always has exactly one virtual video card (this does not apply to passthrough devices). This device
+is created automatically even if it is not included in the configuration.
+
+This means that
+* Creating a virtual machine with a `video_card` block in its configuration creates the video card device with the specified settings.
+* Adding a `video_card` block to an existing machine modifies the existing device. 
+* Removing the `video_card` block from a virtual machine does not delete the device.
+
+Using the options under the `graphics_3d` section may result in a failure to power on the virtual machine.
+This will happen if vCenter is unable to find a host which supports these options.
+
+```hcl
+resource "vsphere_virtual_machine" "vm" {
+  name = "example-vm"
+  # ... other configuration ...
+
+  num_cpus = 2
+  memory   = 2048
+  # ... other configuration ...
+
+  video_card {
+    num_displays       = 2
+    total_video_memory = 128
+    graphics_3d {
+      renderer = "hardware"
+      memory   = 512
+    }
+  }
+}
+```
+
+The options are:
+
+* `num_displays` - The number of supported displays.
+
+* `total_video_memory` - The total video memory buffer in megabytes.
+
+* `graphics_3d` - 3D graphics options.
+
+  * `renderer` - The 3D renderer - software, hardware or automatic.
+  
+  * `memory` - The dedicated 3D graphics memory in megabytes.
 
 #### Using SR-IOV Network Interfaces
 
@@ -1095,7 +1196,7 @@ The options are:
 
 * `path` - (Optional) The path to the ISO file. Required for using a datastore ISO. Conflicts with `client_device`.
 
-~> **NOTE:** Either `client_device` (for a remote backed CD-ROM) or `datastore_id` and `path` (for a datastore ISO backed CD-ROM) are required to .
+~> **NOTE:** Either `client_device` (for a remote backed CD-ROM) or `datastore_id` and `path` (for a datastore ISO backed CD-ROM) are required options depending on the type of CD-ROM you intend to attach.
 
 ~> **NOTE:** Some CD-ROM drive types are not supported by this resource, such as pass-through devices. If these drives are present in a cloned template, or added outside of the provider, the desired state will be corrected to the defined device, or removed if no `cdrom` block is present.
 
@@ -1350,7 +1451,7 @@ resource "vsphere_virtual_machine" "vm" {
 
 * `run_once_command_list` - (Optional) A list of commands to run at first user logon, after guest customization. Each run once command is limited by the API to 260 characters.
 
-* `auto_logon` - (Optional) Specifies whether or not the virtual machine automatically logs on as Administrator. Default: `false`.
+* `auto_logon` - (Optional) Specifies whether or not the virtual machine automatically logs on as Administrator. Default: `false`. Make sure that `auto_logon_count` is not set to 0 if `auto_logon` is `true`.
 
 * `auto_logon_count` - (Optional) Specifies how many times the virtual machine should auto-logon the Administrator account when `auto_logon` is `true`. This option should be set accordingly to ensure that all of your commands that run in `run_once_command_list` can log in to run. Default: `1`.
 

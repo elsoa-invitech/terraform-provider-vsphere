@@ -16,7 +16,6 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
-	"github.com/mitchellh/copystructure"
 	"github.com/vmware/govmomi"
 	"github.com/vmware/govmomi/object"
 	"github.com/vmware/govmomi/vim25/types"
@@ -176,8 +175,8 @@ func DiskSubresourceSchema() map[string]*schema.Schema {
 			Type:         schema.TypeInt,
 			Optional:     true,
 			Default:      0,
-			Description:  "The unique device number for this disk. This number determines where on the SCSI bus this device will be attached.",
-			ValidateFunc: validation.IntBetween(0, 59),
+			Description:  "The unique device number for this disk. This number determines where on the virtual bus this device will be attached.",
+			ValidateFunc: validation.IntAtLeast(0),
 		},
 		"keep_on_remove": {
 			Type:        schema.TypeBool,
@@ -355,11 +354,7 @@ func diskApplyOperationCreateUpdate(
 			// changes are handled during storage vMotion later on during the
 			// update phase. keep_on_remove is a Terraform-only attribute and only
 			// needs to be committed to state.
-			omc, err := copystructure.Copy(oldData)
-			if err != nil {
-				return fmt.Errorf("%s: error generating copy of old disk data: %s", r.Addr(), err)
-			}
-			oldCopy := omc.(map[string]interface{})
+			oldCopy := structure.CopyMap(oldData)
 			oldCopy["datastore_id"] = newData["datastore_id"]
 			oldCopy["keep_on_remove"] = newData["keep_on_remove"]
 			if reflect.DeepEqual(oldCopy, newData) {
@@ -398,8 +393,8 @@ func DiskRefreshOperation(d *schema.ResourceData, c *govmomi.Client, l object.Vi
 	devices := SelectDisks(
 		l,
 		d.Get("scsi_controller_count").(int),
-		d.Get("scsi_controller_count").(int),
-		d.Get("scsi_controller_count").(int),
+		d.Get("sata_controller_count").(int),
+		d.Get("ide_controller_count").(int),
 		d.Get("nvme_controller_count").(int),
 	)
 	log.Printf("[DEBUG] DiskRefreshOperation: Disk devices located: %s", DeviceListString(devices))
@@ -696,11 +691,7 @@ nextNew:
 		if ne != nil {
 			continue
 		}
-		nv, err := copystructure.Copy(ods[ni])
-		if err != nil {
-			return fmt.Errorf("disk.%d: error making updated diff of deleted entry: %s", ni, err)
-		}
-		nm := nv.(map[string]interface{})
+		nm := structure.CopyMap(ods[ni].(map[string]interface{}))
 		switch {
 		case nm["keep_on_remove"].(bool):
 			fallthrough
@@ -953,6 +944,14 @@ func DiskCloneRelocateOperation(resourceData *schema.ResourceData, client *govmo
 		}
 		r := NewDiskSubresource(client, resourceData, diskDataMap, nil, i)
 
+		// A disk locator is only useful if a target datastore is available. If we
+		// don't have a datastore specified (ie: when Storage DRS is in use), then
+		// we just need to skip this disk. The disk will be migrated properly
+		// through the SDRS API.
+		if dsID := r.Get("datastore_id"); dsID == "" || dsID == diskDatastoreComputedName {
+			continue
+		}
+
 		shouldRelocate := shouldAddRelocateSpec(resourceData, device.(*types.VirtualDisk), i)
 		if !shouldRelocate {
 			continue
@@ -1143,18 +1142,12 @@ func DiskPostCloneOperation(d *schema.ResourceData, c *govmomi.Client, l object.
 		}
 		// Copy the source set into old. This allows us to patch a copy of the
 		// product of this set with the source, creating a diff.
-		old, err := copystructure.Copy(src)
-		if err != nil {
-			return nil, nil, fmt.Errorf("error copying source set for disk at unit_number %d: %s", src["unit_number"].(int), err)
-		}
-		rOld := NewDiskSubresource(c, d, old.(map[string]interface{}), nil, i)
+		old := structure.CopyMap(src)
+		rOld := NewDiskSubresource(c, d, old, nil, i)
 		if err := rOld.Read(l); err != nil {
 			return nil, nil, fmt.Errorf("%s: %s", rOld.Addr(), err)
 		}
-		newValue, err := copystructure.Copy(rOld.Data())
-		if err != nil {
-			return nil, nil, fmt.Errorf("error copying current device state for disk at unit_number %d: %s", src["unit_number"].(int), err)
-		}
+		newValue := structure.CopyMap(rOld.Data())
 		for k, v := range src {
 			// Skip label, path (path will always be computed here as cloned disks
 			// are not being attached externally), name, datastore_id, and uuid. Also
@@ -1171,9 +1164,9 @@ func DiskPostCloneOperation(d *schema.ResourceData, c *govmomi.Client, l object.
 					continue
 				}
 			}
-			newValue.(map[string]interface{})[k] = v
+			newValue[k] = v
 		}
-		rNew := NewDiskSubresource(c, d, newValue.(map[string]interface{}), rOld.Data(), i)
+		rNew := NewDiskSubresource(c, d, newValue, rOld.Data(), i)
 		if !reflect.DeepEqual(rNew.Data(), rOld.Data()) {
 			uspec, err := rNew.Update(l)
 			if err != nil {

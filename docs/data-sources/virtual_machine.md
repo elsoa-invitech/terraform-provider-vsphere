@@ -74,7 +74,10 @@ The following arguments are supported:
   scan for disk attributes and controller types on. Default: `1`.
 * `nvme_controller_scan_count` - (Optional) The number of NVMe controllers to
   scan for disk attributes and controller types on. Default: `1`.
-
+* `custom_attributes` - A map of custom attribute IDs to their corresponding values assigned to the virtual machine. 
+   The map keys represent the custom attribute IDs and the values represent the attribute values.
+* `tags` - A list of tag IDs attached to the virtual machine. 
+   Each value represents the unique identifier of a tag assigned to the virtual machine.
 [docs-about-morefs]: /docs/providers/vsphere/index.html#use-of-managed-object-references-by-the-vsphere-provider
 
 ~> **NOTE:** For best results, ensure that all the disks on any templates you
@@ -102,6 +105,7 @@ The following attributes are exported:
   virtual machine.
 * `num_cores_per_socket` - The number of cores per socket for this virtual
   machine.
+* `num_cores_per_numa_node` - The number of cores per NUMA node for this virtual machine.
 * `firmware` - The firmware interface that is used by this virtual machine. Can
   be either `bios` or `efi`.
 * `hardware_version` - The hardware version number on this virtual machine.
@@ -111,7 +115,8 @@ The following attributes are exported:
   there are multiple controller types. Only the first number of controllers
   defined by `scsi_controller_scan_count` are scanned.
 * `scsi_bus_sharing` - Mode for sharing the SCSI bus. The modes are
-  physicalSharing, virtualSharing, and noSharing. Only the first number of
+  `physicalSharing`, `virtualSharing`, `noSharing`, or `mixed` when
+  there are multiple sharing types across controllers. Only the first number of
   controllers defined by `scsi_controller_scan_count` are scanned.
 * `disks` - Information about each of the disks on this virtual machine or
   template. These are sorted by bus and unit number so that they can be applied
@@ -151,6 +156,12 @@ The following attributes are exported:
   * `mac_address` - The MAC address of this network interface.
   * `network_id` - The managed object reference ID of the network this interface
      is connected to.
+* `video_card` - Information about the virtual video card
+  * `num_displays` - The number of supported displays.
+  * `total_video_memory` - The total video memory buffer in megabytes.
+  * `graphics_3d` - 3D graphics options.
+    * `renderer` - The 3D renderer - software, hardware or automatic.
+    * `memory` - The dedicated 3D graphics memory in megabytes.
 * `firmware` - The firmware type for this virtual machine. Can be `bios` or
   `efi`.
 * `default_ip_address` - Whenever possible, this is the first IPv4 address that
@@ -161,6 +172,7 @@ The following attributes are exported:
 * `guest_ip_addresses` - A list of IP addresses as reported by VMware Tools.
 * `instance_uuid` - The instance UUID of the virtual machine or template.
 * `vtpm` - Indicates whether a virtual Trusted Platform Module (TPM) device is present on the virtual machine.
+* `evc_mode` - Enhanced vMotion Compatibility mode.
 
 ~> **NOTE:** Keep in mind when using the results of `scsi_type` and
 `network_interface_types`, that the `vsphere_virtual_machine` resource only

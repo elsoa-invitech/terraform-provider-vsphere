@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 	"github.com/vmware/govmomi"
 	"github.com/vmware/govmomi/object"
+	"github.com/vmware/govmomi/property"
 	"github.com/vmware/govmomi/vapi/vcenter"
 	"github.com/vmware/govmomi/vim25/types"
 	"github.com/vmware/terraform-provider-vsphere/vsphere/internal/helper/contentlibrary"
@@ -245,6 +246,13 @@ func resourceVSphereVirtualMachine() *schema.Resource {
 			Description: "A specification for a CDROM device on this virtual machine.",
 			MaxItems:    2,
 			Elem:        &schema.Resource{Schema: virtualdevice.CdromSubresourceSchema()},
+		},
+		"video_card": {
+			Type:        schema.TypeList,
+			Optional:    true,
+			Description: "A specification for a video card device on this virtual machine.",
+			MaxItems:    1,
+			Elem:        &schema.Resource{Schema: virtualdevice.VideoCardSubresourceSchema()},
 		},
 		"pci_device_id": {
 			Type:         schema.TypeSet,
@@ -590,6 +598,10 @@ func resourceVSphereVirtualMachineRead(d *schema.ResourceData, meta interface{})
 	if err := virtualdevice.CdromRefreshOperation(d, client, devices); err != nil {
 		return err
 	}
+	// Video Card
+	if err := virtualdevice.VideoCardRefreshOperation(d, client, devices); err != nil {
+		return err
+	}
 
 	// Read tags if we have the ability to do so
 	if tagsClient, _ := meta.(*Client).TagsManager(); tagsClient != nil {
@@ -743,7 +755,7 @@ func resourceVSphereVirtualMachineUpdate(d *schema.ResourceData, meta interface{
 		return fmt.Errorf("error fetching VM properties: %s", err)
 	}
 
-	spec, changed, err := expandVirtualMachineConfigSpecChanged(d, client, vprops.Config)
+	spec, configChanged, err := expandVirtualMachineConfigSpecChanged(d, client, vprops.Config)
 	if err != nil {
 		return fmt.Errorf("error in virtual machine configuration: %s", err)
 	}
@@ -759,7 +771,14 @@ func resourceVSphereVirtualMachineUpdate(d *schema.ResourceData, meta interface{
 	if tv > cv {
 		_ = d.Set("reboot_required", true)
 	}
-	if changed || len(spec.DeviceChange) > 0 {
+
+	var evcMode string
+	var evcChanged bool
+	if evcMode, evcChanged = getEvcMode(d); evcChanged {
+		_ = d.Set("reboot_required", true)
+	}
+
+	if configChanged || evcChanged || len(spec.DeviceChange) > 0 {
 		// Check to see if we need to shutdown the VM for this process.
 		if d.Get("reboot_required").(bool) && vprops.Runtime.PowerState != types.VirtualMachinePowerStatePoweredOff {
 			// Attempt a graceful shutdown of this process. We wrap this in a VM helper.
@@ -821,6 +840,12 @@ func resourceVSphereVirtualMachineUpdate(d *schema.ResourceData, meta interface{
 		}
 		if err != nil {
 			return err
+		}
+
+		if evcChanged {
+			if err = applyEvcMode(meta.(*Client).vimClient, vm, evcMode); err != nil {
+				return nil
+			}
 		}
 
 		// Upgrade the VM's hardware version if needed.
@@ -1060,6 +1085,13 @@ func resourceVSphereVirtualMachineCustomizeDiff(_ context.Context, d *schema.Res
 				if k == "clone.0.timeout" {
 					continue
 				}
+
+				// Network interfaces do not need to ForceNew since they can be added to the VM
+				// without interruption.
+				if strings.HasPrefix(k, "clone.0.customize.0.network_interface") {
+					continue
+				}
+
 				_ = d.ForceNew(k)
 			}
 		}
@@ -1315,6 +1347,12 @@ func resourceVSphereVirtualMachineCreateBare(d *schema.ResourceData, meta interf
 	}
 	if err != nil {
 		return nil, err
+	}
+
+	if evcMode, evcChanged := getEvcMode(d); evcChanged {
+		if err = applyEvcMode(meta.(*Client).vimClient, vm, evcMode); err != nil {
+			return nil, err
+		}
 	}
 
 	// VM is created. Set the ID now before proceeding, in case the rest of the
@@ -1752,6 +1790,17 @@ func resourceVSphereVirtualMachinePostDeployChanges(d *schema.ResourceData, meta
 		)
 	}
 	cfgSpec.DeviceChange = virtualdevice.AppendDeviceChangeSpec(cfgSpec.DeviceChange, delta...)
+	// Video card
+	devices, delta, err = virtualdevice.VideoCardPostDeployOperation(d, client, devices)
+	if err != nil {
+		return resourceVSphereVirtualMachineRollbackCreate(
+			d,
+			meta,
+			vm,
+			fmt.Errorf("error processing video card device changes post-clone: %s", err),
+		)
+	}
+	cfgSpec.DeviceChange = virtualdevice.AppendDeviceChangeSpec(cfgSpec.DeviceChange, delta...)
 	// PCI passthrough devices
 	devices, delta, err = virtualdevice.PciPassthroughPostCloneOperation(d, client, devices)
 	if err != nil {
@@ -1787,6 +1836,14 @@ func resourceVSphereVirtualMachinePostDeployChanges(d *schema.ResourceData, meta
 			vm,
 			fmt.Errorf("error reconfiguring virtual machine: %s", err),
 		)
+	}
+
+	var evcMode string
+	var evcChanged bool
+	if evcMode, evcChanged = getEvcMode(d); evcChanged {
+		if err = applyEvcMode(meta.(*Client).vimClient, vm, evcMode); err != nil {
+			return err
+		}
 	}
 
 	vmprops, err := virtualmachine.Properties(vm)
@@ -2073,6 +2130,12 @@ func applyVirtualDevices(d *schema.ResourceData, c *govmomi.Client, l object.Vir
 		return nil, err
 	}
 	spec = virtualdevice.AppendDeviceChangeSpec(spec, delta...)
+	// Video Card
+	l, delta, err = virtualdevice.VideoCardApplyOperation(d, c, l)
+	if err != nil {
+		return nil, err
+	}
+	spec = virtualdevice.AppendDeviceChangeSpec(spec, delta...)
 	// PCI passthrough devices
 	l, delta, err = virtualdevice.PciPassthroughApplyOperation(d, c, l)
 	if err != nil {
@@ -2089,6 +2152,60 @@ func applyVirtualDevices(d *schema.ResourceData, c *govmomi.Client, l object.Vir
 	log.Printf("[DEBUG] %s: Final device list: %s", resourceVSphereVirtualMachineIDString(d), virtualdevice.DeviceListString(l))
 	log.Printf("[DEBUG] %s: Final device change spec: %s", resourceVSphereVirtualMachineIDString(d), virtualdevice.DeviceChangeString(spec))
 	return spec, nil
+}
+
+func getEvcMode(d *schema.ResourceData) (string, bool) {
+	o, n := d.GetChange("evc_mode")
+	oldEvcMode := o.(string)
+	newEvcMode := n.(string)
+
+	return newEvcMode, oldEvcMode != newEvcMode
+}
+
+func applyEvcMode(c *govmomi.Client, vm *object.VirtualMachine, mode string) error {
+	mask, err := getFeatureMask(c, mode)
+	if err != nil {
+		return err
+	}
+
+	return virtualmachine.ApplyEvc(vm, mask)
+}
+
+func getFeatureMask(client *govmomi.Client, evcMode string) ([]types.HostFeatureMask, error) {
+	// The EVC mode-to-feature mapping is available in the Capability property on the ServiceInstance.
+	// We need to query it via the property collector.
+	pc := client.PropertyCollector()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute*1)
+	defer cancel()
+
+	si := types.ManagedObjectReference{Type: "ServiceInstance", Value: "ServiceInstance"}
+	// Use an empty slice by default. This is what we need to disable EVC if no mode is provided.
+	result := make([]types.HostFeatureMask, 0)
+
+	return result, property.Wait(ctx, pc, si, []string{"capability"}, func(pc []types.PropertyChange) bool {
+		for _, c := range pc {
+			if capability, ok := c.Val.(types.Capability); ok {
+				m := getEvcModeByKey(capability.SupportedEVCMode, evcMode)
+				if m != nil {
+					result = m.FeatureMask
+				}
+
+				return true
+			}
+		}
+
+		return false
+	})
+}
+
+func getEvcModeByKey(modes []types.EVCMode, key string) *types.EVCMode {
+	for _, m := range modes {
+		if m.Key == key {
+			return &m
+		}
+	}
+
+	return nil
 }
 
 func getNewDisks(delta []types.BaseVirtualDeviceConfigSpec) []types.BaseVirtualDeviceConfigSpec {

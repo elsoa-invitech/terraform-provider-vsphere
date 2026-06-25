@@ -5,6 +5,7 @@
 package vsphere
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"path"
@@ -12,7 +13,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 	"github.com/vmware/govmomi/object"
+	"github.com/vmware/govmomi/property"
+	"github.com/vmware/govmomi/vapi/tags"
+	"github.com/vmware/govmomi/vim25/mo"
 	"github.com/vmware/govmomi/vim25/types"
+	"github.com/vmware/terraform-provider-vsphere/vsphere/internal/helper/customattribute"
 	"github.com/vmware/terraform-provider-vsphere/vsphere/internal/helper/folder"
 	"github.com/vmware/terraform-provider-vsphere/vsphere/internal/helper/structure"
 	"github.com/vmware/terraform-provider-vsphere/vsphere/internal/helper/virtualmachine"
@@ -153,6 +158,47 @@ func dataSourceVSphereVirtualMachine() *schema.Resource {
 						Type:     schema.TypeString,
 						Computed: true,
 					},
+					"external_port_id": {
+						Type:        schema.TypeString,
+						Computed:    true,
+						Description: "The external port id to be bound to the VM port.",
+					},
+				},
+			},
+		},
+		"video_card": {
+			Type:     schema.TypeList,
+			Computed: true,
+			Elem: &schema.Resource{
+				Schema: map[string]*schema.Schema{
+					"num_displays": {
+						Type:        schema.TypeInt,
+						Computed:    true,
+						Description: "Number of supported displays",
+					},
+					"total_video_memory": {
+						Type:        schema.TypeInt,
+						Computed:    true,
+						Description: "Video RAM size in megabytes",
+					},
+					"graphics_3d": {
+						Type:     schema.TypeList,
+						Computed: true,
+						Elem: &schema.Resource{
+							Schema: map[string]*schema.Schema{
+								"renderer": {
+									Type:        schema.TypeString,
+									Computed:    true,
+									Description: "Indicates how the virtual device renders 3D graphics",
+								},
+								"memory": {
+									Type:        schema.TypeInt,
+									Computed:    true,
+									Description: "The amount of dedicated graphics memory in megabytes",
+								},
+							},
+						},
+					},
 				},
 			},
 		},
@@ -176,6 +222,18 @@ func dataSourceVSphereVirtualMachine() *schema.Resource {
 			Type:        schema.TypeBool,
 			Computed:    true,
 			Description: "Indicates whether a virtual Trusted Platform Module (TPM) device is present on the virtual machine.",
+		},
+		"tags": {
+			Type:        schema.TypeList,
+			Computed:    true,
+			Description: "The tags applied to this virtual machine",
+			Elem:        &schema.Schema{Type: schema.TypeString},
+		},
+		"custom_attributes": {
+			Type:        schema.TypeMap,
+			Computed:    true,
+			Description: "The custom attributes applied to this virtual machine",
+			Elem:        &schema.Schema{Type: schema.TypeString},
 		},
 	}
 
@@ -206,6 +264,9 @@ func dataSourceVSphereVirtualMachine() *schema.Resource {
 
 func dataSourceVSphereVirtualMachineRead(d *schema.ResourceData, meta interface{}) error {
 	client := meta.(*Client).vimClient
+	providerClient := meta.(*Client)
+	restClient := providerClient.restClient
+	ctx := context.Background()
 	uuid := d.Get("uuid").(string)
 	moid := d.Get("moid").(string)
 	name := d.Get("name").(string)
@@ -269,6 +330,7 @@ func dataSourceVSphereVirtualMachineRead(d *schema.ResourceData, meta interface{
 	_ = d.Set("scsi_bus_sharing", virtualdevice.ReadSCSIBusSharing(props.Config.Hardware.Device, d.Get("scsi_controller_scan_count").(int)))
 	_ = d.Set("firmware", props.Config.Firmware)
 	_ = d.Set("instance_uuid", props.Config.InstanceUuid)
+	_ = d.Set("evc_mode", props.Runtime.MinRequiredEVCModeKey)
 	disks, err := virtualdevice.ReadDiskAttrsForDataSource(props.Config.Hardware.Device, d)
 	if err != nil {
 		return fmt.Errorf("error reading disk sizes: %s", err)
@@ -281,6 +343,10 @@ func dataSourceVSphereVirtualMachineRead(d *schema.ResourceData, meta interface{
 	if err != nil {
 		return fmt.Errorf("error reading network interfaces: %s", err)
 	}
+	videoCard, err := virtualdevice.ReadVideoCardForDataSource(props.Config.Hardware.Device)
+	if err != nil {
+		return fmt.Errorf("error reading video card: %s", err)
+	}
 	if err := d.Set("disks", disks); err != nil {
 		return fmt.Errorf("error setting disk sizes: %s", err)
 	}
@@ -289,6 +355,9 @@ func dataSourceVSphereVirtualMachineRead(d *schema.ResourceData, meta interface{
 	}
 	if err := d.Set("network_interfaces", networkInterfaces); err != nil {
 		return fmt.Errorf("error setting network interfaces: %s", err)
+	}
+	if err := d.Set("video_card", videoCard); err != nil {
+		return fmt.Errorf("error setting video card: %s", err)
 	}
 	if props.Guest != nil {
 		if err := buildAndSelectGuestIPs(d, *props.Guest); err != nil {
@@ -304,6 +373,25 @@ func dataSourceVSphereVirtualMachineRead(d *schema.ResourceData, meta interface{
 		}
 	}
 	_ = d.Set("vtpm", isVTPMPresent)
+
+	var moVM mo.VirtualMachine
+	pc := property.DefaultCollector(client.Client)
+
+	if err := pc.RetrieveOne(
+		ctx,
+		vm.Reference(),
+		[]string{"customValue"},
+		&moVM,
+	); err != nil {
+		return err
+	}
+
+	customattribute.ReadFromResource(&moVM.ManagedEntity, d)
+
+	tagManager := tags.NewManager(restClient)
+	if err := readTagsForResource(tagManager, vm, d); err != nil {
+		return fmt.Errorf("error reading tags for VM: %s", err)
+	}
 
 	log.Printf("[DEBUG] VM search for %q completed successfully (UUID %q)", name, props.Config.Uuid)
 	return nil
