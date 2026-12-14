@@ -202,6 +202,8 @@ Virtual machines can be deployed from OVF/OVA using either the local path and re
 
 ~> **NOTE:** An OVF/OVA deployment requires vCenter Server and is not supported on direct ESXi host connections.
 
+~> **NOTE:** OVF/OVA deployment supports both [`datastore_id`](#datastore_id) and [`datastore_cluster_id`](#datastore_cluster_id). When `datastore_cluster_id` is specified, Storage DRS must be enabled on the cluster and is used to select the member datastore for initial placement.
+
 The following example demonstrates a scenario deploying a simple OVF/OVA, using both the local path and remote URL options.
 
 **Example**:
@@ -304,6 +306,32 @@ resource "vsphere_virtual_machine" "vmFromLocalOvf" {
       "guestinfo.ntp"       = "ntp.example.com",
       "guestinfo.password"  = "VMware1!",
       "guestinfo.ssh"       = "True"
+    }
+  }
+}
+```
+
+To deploy an OVF/OVA onto a datastore cluster, set `datastore_cluster_id` instead of `datastore_id`. Storage DRS must be enabled on the cluster.
+
+```hcl
+data "vsphere_datastore_cluster" "datastore_cluster" {
+  name          = "datastore-cluster-01"
+  datacenter_id = data.vsphere_datacenter.datacenter.id
+}
+
+resource "vsphere_virtual_machine" "vmFromOvfDatastoreCluster" {
+  name                 = "ovf-sdrs-foo"
+  datacenter_id        = data.vsphere_datacenter.datacenter.id
+  datastore_cluster_id = data.vsphere_datastore_cluster.datastore_cluster.id
+  resource_pool_id     = data.vsphere_resource_pool.default.id
+
+  wait_for_guest_net_timeout = 0
+  wait_for_guest_ip_timeout  = 0
+
+  ovf_deploy {
+    remote_ovf_url = "https://example.com/foo.ova"
+    ovf_network_map = {
+      "Network 1" = data.vsphere_network.network.id
     }
   }
 }
@@ -639,6 +667,18 @@ The following options are general virtual machine and provider workflow options:
 ~> **NOTE:** Use of `datastore_cluster_id` requires vSphere Storage DRS to be enabled on the specified datastore cluster.
 
 ~> **NOTE:** The `datastore_cluster_id` setting applies to the entire virtual machine resource. You cannot assign individual individual disks to datastore clusters. In addition, you cannot use the [`attach`](#attach) setting to attach external disks on virtual machines that are assigned to datastore clusters.
+
+* `datastore_path` - (Optional) A `/`-joined relative path within the selected datastore (or datastore cluster member) in which to store the virtual machine metadata files (`.vmx`, `.nvram`, log files, etc.). When omitted or empty, the files are placed at the datastore root (the default vSphere behavior, typically a folder named after the virtual machine). Leading and trailing slashes are tolerated and ignored.
+
+  Example: `datastore_path = "tenants/acme/web-tier"` produces a VMX path of `[datastore-name] tenants/acme/web-tier/<vm-name>.vmx`.
+
+  ~> **NOTE:** This setting only affects where the VM configuration/metadata files are created at VM creation time. It does not move files for an existing virtual machine and does not control the placement of virtual disks (use the `datastore_id` setting on a `disk` sub-resource for that). Any intermediate folders must either already exist or be creatable by the user under which the provider is authenticated.
+
+  ~> **NOTE:** When used together with `datastore_cluster_id`, the path is applied to the datastore that Storage DRS selects for the virtual machine.
+
+  ~> **NOTE:** This property is ignored when deploying from OVF/OVA or a content library item.
+
+
 
 * `datacenter_id` - (Optional) The datacenter ID. Required only when deploying an OVF/OVA template.
 
@@ -1026,7 +1066,7 @@ resource "nsxt_policy_segment_port" "port" {
   }
 }
 
-# Locate the NSX-T segment's ID in vSphere 
+# Locate the NSX-T segment's ID in vSphere
 data "vsphere_network" "nsx_segment" {
   datacenter_id = data.vsphere_datacenter.datacenter.id
   name          = nsxt_policy_segment.segment.display_name
@@ -1045,7 +1085,7 @@ resource "vsphere_virtual_machine" "vm" {
   }
 
   network_interface {
-    # Reference the NSX-T segment ID in vSphere 
+    # Reference the NSX-T segment ID in vSphere
     network_id = data.vsphere_network.nsx_segment.id
 
     # Reference the user-configured attachment id, which will identify the NSX-T created port
@@ -1074,7 +1114,7 @@ The options are:
 
 * `ovf_mapping` - (Optional) Specifies which NIC in an OVF/OVA the `network_interface` should be associated. Only applies at creation when deploying from an OVF/OVA.
 
-* `external_port_id` - (Optional) The external port id to be bound to the VM port. This attribute will contain the port ID which was set by external network management plane. A user can choose to force a specific predefined port id which has been configured on the external network management plane. 
+* `external_port_id` - (Optional) The external port id to be bound to the VM port. This attribute will contain the port ID which was set by external network management plane. A user can choose to force a specific predefined port id which has been configured on the external network management plane.
 
 ### Video Card Options
 
@@ -1084,7 +1124,7 @@ is created automatically even if it is not included in the configuration.
 
 This means that
 * Creating a virtual machine with a `video_card` block in its configuration creates the video card device with the specified settings.
-* Adding a `video_card` block to an existing machine modifies the existing device. 
+* Adding a `video_card` block to an existing machine modifies the existing device.
 * Removing the `video_card` block from a virtual machine does not delete the device.
 
 Using the options under the `graphics_3d` section may result in a failure to power on the virtual machine.
@@ -1119,7 +1159,7 @@ The options are:
 * `graphics_3d` - 3D graphics options.
 
   * `renderer` - The 3D renderer - software, hardware or automatic.
-  
+
   * `memory` - The dedicated 3D graphics memory in megabytes.
 
 #### Using SR-IOV Network Interfaces
@@ -1488,6 +1528,8 @@ See the [Deploying from OVF example](#deploying-vm-from-an-ovf-ova-template) for
 
 ~> **NOTE:** Changing options in the `ovf_deploy` block after creation forces a new resource.
 
+~> **NOTE:** Use either `datastore_id` or `datastore_cluster_id` at the resource level to choose placement. `datastore_cluster_id` requires Storage DRS to be enabled on the target datastore cluster.
+
 The options available in the `ovf_deploy` block are:
 
 * `allow_unverified_ssl_cert` - (Optional) Allow unverified SSL certificates while deploying OVF/OVA from a URL. Defaults `false`.
@@ -1751,7 +1793,7 @@ The following attributes are exported on the base level of this resource:
 
 An existing virtual machine can be [imported][docs-import] into the Terraform state by providing the full path to the virtual machine.
 
-[docs-import]: /docs/import/index.html
+[docs-import]: https://developer.hashicorp.com/terraform/cli/import
 
 **Examples**:
 

@@ -2747,6 +2747,30 @@ func TestAccResourceVSphereVirtualMachine_deployOvfFromUrl(t *testing.T) {
 	})
 }
 
+func TestAccResourceVSphereVirtualMachine_deployOvfFromUrlDatastoreCluster(t *testing.T) {
+	t.Skipf("requires SDRS-enabled cluster with multiple datastores")
+	vmName := "terraform_test_vm_" + acctest.RandStringFromCharSet(4, acctest.CharSetAlphaNum)
+	resource.Test(t, resource.TestCase{
+		PreCheck: func() {
+			RunSweepers()
+			testAccPreCheck(t)
+		},
+		Providers:    testAccProviders,
+		CheckDestroy: testAccResourceVSphereVirtualMachineCheckExists(false),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccResourceVSphereVirtualMachineDeployOvfFromURLDatastoreCluster(vmName),
+				Check: resource.ComposeTestCheckFunc(
+					testAccResourceVSphereVirtualMachineCheckExists(true),
+					resource.TestCheckResourceAttr("vsphere_virtual_machine.vm", "name", vmName),
+					resource.TestCheckResourceAttrSet("vsphere_virtual_machine.vm", "datastore_id"),
+					resource.TestCheckResourceAttrPair("vsphere_virtual_machine.vm", "datastore_cluster_id", "data.vsphere_datastore_cluster.ds_cluster1", "id"),
+				),
+			},
+		},
+	})
+}
+
 func TestAccResourceVSphereVirtualMachine_deployOvaFromUrl(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		PreCheck: func() {
@@ -3862,6 +3886,49 @@ func testAccResourceVSphereVirtualMachineVtpm(
 	}
 }
 
+func TestAccResourceVSphereVirtualMachine_datastorePath(t *testing.T) {
+	resource.Test(t, resource.TestCase{
+		PreCheck: func() {
+			RunSweepers()
+			testAccPreCheck(t)
+		},
+		Providers:    testAccProviders,
+		CheckDestroy: testAccResourceVSphereVirtualMachineCheckExists(false),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccResourceVSphereVirtualMachineConfigDatastorePath(),
+				Check: resource.ComposeTestCheckFunc(
+					testAccResourceVSphereVirtualMachineCheckExists(true),
+					// Verifies that the attribute was successfully saved to state
+					resource.TestCheckResourceAttrSet("vsphere_virtual_machine.vm", "datastore_path"),
+				),
+			},
+		},
+	})
+}
+
+func TestAccResourceVSphereVirtualMachine_cloneDatastorePath(t *testing.T) {
+	testAccSkipUnstable(t) // Standard practice for clone tests in this provider
+	resource.Test(t, resource.TestCase{
+		PreCheck: func() {
+			RunSweepers()
+			testAccPreCheck(t)
+		},
+		Providers:    testAccProviders,
+		CheckDestroy: testAccResourceVSphereVirtualMachineCheckExists(false),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccResourceVSphereVirtualMachineConfigCloneDatastorePath(),
+				Check: resource.ComposeTestCheckFunc(
+					testAccResourceVSphereVirtualMachineCheckExists(true),
+					// Verifies that the attribute was successfully saved to state
+					resource.TestCheckResourceAttrSet("vsphere_virtual_machine.vm", "datastore_path"),
+				),
+			},
+		},
+	})
+}
+
 func testAccResourceVSphereVirtualMachineConfigBase() string {
 	return testhelper.CombineConfigs(
 		testhelper.ConfigDataRootDC1(),
@@ -3883,6 +3950,41 @@ resource "vsphere_virtual_machine" "vm" {
   name             = "testacc-test"
   resource_pool_id = vsphere_resource_pool.pool1.id
   datastore_id     = data.vsphere_datastore.rootds1.id
+
+  num_cpus = 2
+  memory   = 2048
+  guest_id = "other3xLinuxGuest"
+  firmware = "efi"
+
+  network_interface {
+    network_id = data.vsphere_network.network1.id
+  }
+
+  disk {
+    label = "disk0"
+    size  = 1
+    io_reservation = 1
+  }
+}
+`,
+
+		testAccResourceVSphereVirtualMachineConfigBase(),
+	)
+}
+
+func testAccResourceVSphereVirtualMachineConfigDatastorePath() string {
+	return fmt.Sprintf(`
+
+
+%s  // Mix and match config
+
+resource "vsphere_virtual_machine" "vm" {
+  name             = "testacc-test"
+  resource_pool_id = vsphere_resource_pool.pool1.id
+  datastore_id     = data.vsphere_datastore.rootds1.id
+  datastore_path   = "testacc-test-path"
+
+  wait_for_guest_net_timeout = 0
 
   num_cpus = 2
   memory   = 2048
@@ -6324,6 +6426,62 @@ resource "vsphere_virtual_machine" "vm" {
 	)
 }
 
+func testAccResourceVSphereVirtualMachineConfigCloneDatastorePath() string {
+	return fmt.Sprintf(`
+
+
+%s  // Mix and match config
+
+data "vsphere_virtual_machine" "template" {
+  name          = "%s"
+  datacenter_id = data.vsphere_datacenter.rootdc1.id
+}
+
+variable "linked_clone" {
+  default = "%s"
+}
+
+resource "vsphere_virtual_machine" "vm" {
+  name             = "testacc-test"
+  resource_pool_id = vsphere_resource_pool.pool1.id
+  datastore_id     = data.vsphere_datastore.rootds1.id
+  datastore_path   = "testacc-test-path"
+
+  num_cpus = 2
+  memory   = 2048
+  guest_id = data.vsphere_virtual_machine.template.guest_id
+
+  wait_for_guest_net_timeout = 0
+
+  network_interface {
+    network_id = data.vsphere_network.network1.id
+    adapter_type = data.vsphere_virtual_machine.template.network_interface_types[0]
+  }
+
+  disk {
+    label            = "disk0"
+    size = data.vsphere_virtual_machine.template.disks.0.size
+    eagerly_scrub = data.vsphere_virtual_machine.template.disks.0.eagerly_scrub
+    thin_provisioned = data.vsphere_virtual_machine.template.disks.0.thin_provisioned
+  }
+
+  clone {
+    template_uuid = data.vsphere_virtual_machine.template.id
+    linked_clone = var.linked_clone != "" ? "true" : "false"
+  }
+
+  cdrom {
+    client_device = true
+  }
+}
+`,
+
+		testAccResourceVSphereVirtualMachineConfigBase(),
+		os.Getenv("TF_VAR_VSPHERE_TEMPLATE"),
+		os.Getenv("TF_VAR_VSPHERE_USE_LINKED_CLONE"),
+	)
+}
+
 func testAccResourceVSphereVirtualMachineConfigClonePoweredOn() string {
 	return fmt.Sprintf(`
 
@@ -8314,6 +8472,64 @@ resource "vsphere_virtual_machine" "vm" {
   }
 }
 
+
+`, testAccResourceVSphereVirtualMachineConfigBase(),
+		os.Getenv("TF_VAR_VSPHERE_TEST_OVF"),
+		vmName,
+	)
+}
+
+func testAccResourceVSphereVirtualMachineDeployOvfFromURLDatastoreCluster(vmName string) string {
+	return fmt.Sprintf(`
+%s
+
+variable "ovf_url" {
+  default = "%s"
+}
+
+data "vsphere_datastore_cluster" "ds_cluster1" {
+  name          = "acc-test-dscluster"
+  datacenter_id = data.vsphere_datacenter.rootdc1.id
+}
+
+data "vsphere_ovf_vm_template" "ovf" {
+  name                 = "%s"
+  resource_pool_id     = vsphere_resource_pool.pool1.id
+  datastore_cluster_id = data.vsphere_datastore_cluster.ds_cluster1.id
+  host_system_id       = data.vsphere_host.roothost1.id
+  remote_ovf_url       = var.ovf_url
+
+  ovf_network_map = {
+    "Production_DVS - Mgmt" : data.vsphere_network.network1.id
+  }
+}
+
+resource "vsphere_virtual_machine" "vm" {
+  datacenter_id = data.vsphere_datacenter.rootdc1.id
+
+  annotation           = data.vsphere_ovf_vm_template.ovf.annotation
+  name                 = data.vsphere_ovf_vm_template.ovf.name
+  num_cpus             = data.vsphere_ovf_vm_template.ovf.num_cpus
+  memory               = data.vsphere_ovf_vm_template.ovf.memory
+  guest_id             = data.vsphere_ovf_vm_template.ovf.guest_id
+  resource_pool_id     = data.vsphere_ovf_vm_template.ovf.resource_pool_id
+  datastore_cluster_id = data.vsphere_datastore_cluster.ds_cluster1.id
+  host_system_id       = data.vsphere_ovf_vm_template.ovf.host_system_id
+
+  dynamic "network_interface" {
+    for_each = data.vsphere_ovf_vm_template.ovf.ovf_network_map
+    content {
+      network_id = network_interface.value
+    }
+  }
+
+  wait_for_guest_net_timeout = 0
+
+  ovf_deploy {
+    remote_ovf_url  = var.ovf_url
+    ovf_network_map = data.vsphere_ovf_vm_template.ovf.ovf_network_map
+  }
+}
 
 `, testAccResourceVSphereVirtualMachineConfigBase(),
 		os.Getenv("TF_VAR_VSPHERE_TEST_OVF"),

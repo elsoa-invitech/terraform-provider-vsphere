@@ -1,5 +1,95 @@
 # <!-- markdownlint-disable first-line-h1 no-inline-html -->
 
+## v2.18.0
+
+> Release Date: 2026-11-09
+
+BREAKING CHANGES:
+
+- `r/namespace` / `d/namespace`: Replaced the `storage_policies` attribute with `storage_policy` blocks, each with a `policy` and an optional storage `limit` in MiB. See the resource and data source documentation for upgrade instructions. (#2789)
+
+BUG FIX:
+
+- `d/network`: Retry the lookup until `retry_timeout` when the network is not found, including lookups by `distributed_virtual_switch_uuid`. (#2803)
+- `r/namespace`: Use sets for attributes with unstable ordering to prevent perpetual diffs. (#2785)
+
+FEATURES:
+
+- `d/content_library_items`: New data source to list the items in a content library. (#2773)
+- `d/supervisor`: New data source to look up a vSphere Supervisor. (#2783)
+- `r/namespace` / `d/namespace`: Added `storage_policy` blocks with an optional storage `limit` per policy. (#2789)
+- `r/namespace` / `d/namespace`: Added `user` and `group` blocks for role-based access control. (#2791, #2796)
+- `r/namespace` / `d/namespace`: Added `zone` blocks for vSphere Zone assignment and per-zone resource limits, reservations and VM class reservations. (#2792, #2796, #2797)
+- `r/namespace`: Support creating a vSphere Namespace with NSX VPC network backing. (#2793)
+- `r/namespace`: Support creating a vSphere Namespace with vSphere network backing. (#2794)
+- `r/namespace`: Support importing an existing vSphere Namespace. (#2795)
+
+IMPROVEMENTS:
+
+- `r/namespace`: Improve stability, error handling and cleanup. (#2788)
+
+CHORE:
+
+- `provider`: Bump `github.com/vmware/govmomi` from 0.56.0 to 0.57.0-alpha.0.0.20261020081358-54a831c57c27. (#2787)
+- `technical-debt`: Replace `go-spew` with plain errors. (#2786)
+
+## v2.17.2
+
+> Release Date: 2026-11-04
+
+CHORE:
+
+- `provider`: Bump `go` from 1.26.8 to 1.26.10
+- `provider`: Bump `golang.org/x/net` from v0.58.0 to v0.62.0
+
+## v2.17.1
+
+> Release Date: 2026-09-14
+
+BUG FIX:
+
+- `d/vsphere_guest_os_customization`: Set `product_key` as a senstive. (#2767)
+
+DOCUMENTATION:
+
+- Updated the Terraform import (`[docs-import]`) link the the direct product documentation URL. (#2769)
+
+CHORE:
+
+- `provider`: Bump `google.golang.org/grpc` from v1.82.1 to v1.83.2. (#2766)
+- `provider`: Bump `go` from 1.26.7 to 1.26.8. (#2768)
+
+## v2.17.0
+
+> Release Date: 2026-09-01
+
+BUG FIX:
+
+- `r/virtual_machine`: Do not reset `num_cores_per_socket` to 0 when no change is being made to the configuration. (#2732)
+- `r/file`: Create unique error messages. (#2742)
+- `r/vnic`: Mark `services` as computed. (#2743)
+
+DOCUMENTATION:
+
+- `r/resource_pool` / `r/vapp_container`: Fix memory attributes documentation. (#2756)
+
+FEATURES:
+
+- `r/network_protocol_profile`: New resource to manage vSphere network protocol profiles (IP pools). (#2749)
+- `r/sso_user` / `r/sso_group`: New resources and data sources for vCenter Single Sign-On user and group management. (#2747)
+- `r/virtual_machine`: Added a new optional `datastore_path` attribute. (#2730)
+
+IMPROVEMENTS:
+
+- `r/virtual_machine`: Support deploying an OVF/OVA to a datastore cluster via `datastore_cluster_id`. (#2760)
+- `d/ovf_vm_template`: Support `datastore_cluster_id` when extracting OVF hardware settings. (#2760)
+- `d/virtual_machine`: Expose the virtual machine `folder` attribute. (#2741)
+
+CHORE:
+
+- `provider`: Bump `github.com/vmware/govmomi` from 0.54.1 to 0.56.0.
+- `provider`: Bump `go` from 1.26.3 to 1.26.7.
+
 ## v2.16.1
 
 > Release Date: 2026-06-10
